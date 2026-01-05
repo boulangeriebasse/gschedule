@@ -6,212 +6,6 @@
     <title>ライブスケジュール管理</title>
     <script src="https://cdn.tailwindcss.com"></script>
     <script src="https://unpkg.com/lucide@latest"></script>
-    <!-- Firebase SDK -->
-    <script type="module">
-        import { initializeApp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
-        import { getAuth, signInAnonymously, signInWithCustomToken, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
-        import { getFirestore, collection, doc, addDoc, deleteDoc, onSnapshot, query, serverTimestamp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
-
-        // --- Configuration ---
-        const firebaseConfig = JSON.parse(__firebase_config);
-        const app = initializeApp(firebaseConfig);
-        const auth = getAuth(app);
-        const db = getFirestore(app);
-        const appId = typeof __app_id !== 'undefined' ? __app_id : 'band-schedule-manager';
-
-        // --- State ---
-        let user = null;
-        let schedules = [];
-
-        // --- Elements ---
-        const dateInput = document.getElementById('date-input');
-        const locationInput = document.getElementById('location-input');
-        const formationInput = document.getElementById('formation-input');
-        const scheduleList = document.getElementById('schedule-list');
-        const copyOutput = document.getElementById('copy-output');
-        const copyBtn = document.getElementById('copy-btn');
-        const scheduleForm = document.getElementById('schedule-form');
-        const loadingScreen = document.getElementById('loading-screen');
-
-        // --- Auth Implementation (Rule 3) ---
-        async function initAuth() {
-            try {
-                if (typeof __initial_auth_token !== 'undefined' && __initial_auth_token) {
-                    await signInWithCustomToken(auth, __initial_auth_token);
-                } else {
-                    await signInAnonymously(auth);
-                }
-            } catch (error) {
-                console.error("Auth error:", error);
-            }
-        }
-
-        onAuthStateChanged(auth, (u) => {
-            user = u;
-            if (user) {
-                startListening();
-                document.getElementById('user-id-display').textContent = user.uid;
-            }
-        });
-
-        // --- Firestore Listening (Rule 1 & 2) ---
-        function startListening() {
-            // Path: /artifacts/{appId}/public/data/schedules
-            const schedulesRef = collection(db, 'artifacts', appId, 'public', 'data', 'schedules');
-            const q = query(schedulesRef); // Simple query as per Rule 2
-
-            onSnapshot(q, (snapshot) => {
-                schedules = snapshot.docs.map(doc => ({
-                    id: doc.id,
-                    ...doc.data()
-                }));
-                // Sort in memory
-                schedules.sort((a, b) => a.date.localeCompare(b.date));
-                
-                renderUI();
-                loadingScreen.classList.add('hidden');
-            }, (error) => {
-                console.error("Firestore error:", error);
-            });
-        }
-
-        // --- UI Rendering ---
-        function renderUI() {
-            renderList();
-            renderOutput();
-        }
-
-        function renderList() {
-            if (schedules.length === 0) {
-                scheduleList.innerHTML = `
-                    <div class="text-center p-12 bg-white rounded-2xl border-2 border-dashed border-slate-100 text-slate-300">
-                        データがありません
-                    </div>
-                `;
-                return;
-            }
-
-            scheduleList.innerHTML = schedules.map(item => `
-                <div class="bg-white p-4 rounded-xl shadow-sm border border-slate-100 flex items-center justify-between hover:border-indigo-200 transition-all">
-                    <div class="flex flex-col">
-                        <span class="text-xs font-bold text-indigo-500">${item.date.replace(/-/g, '.')}</span>
-                        <span class="font-bold text-slate-800 leading-tight">${item.location}</span>
-                        <span class="text-xs text-slate-500 mt-0.5">${item.formation}</span>
-                    </div>
-                    <button onclick="deleteSchedule('${item.id}')" class="text-slate-300 hover:text-red-500 p-2 rounded-lg hover:bg-red-50 transition-all">
-                        <i data-lucide="trash-2" class="w-5 h-5"></i>
-                    </button>
-                </div>
-            `).join('');
-            lucide.createIcons();
-        }
-
-        function renderOutput() {
-            if (schedules.length === 0) {
-                copyOutput.textContent = "スケジュールがありません。";
-                return;
-            }
-
-            const monthsMap = {};
-            schedules.forEach(item => {
-                const d = new Date(item.date);
-                const monthKey = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
-                const monthLabel = `${d.getMonth() + 1}月`;
-                if (!monthsMap[monthKey]) {
-                    monthsMap[monthKey] = { label: monthLabel, items: [] };
-                }
-                monthsMap[monthKey].items.push(item);
-            });
-
-            let text = "";
-            Object.keys(monthsMap).sort().forEach(key => {
-                text += `【${monthsMap[key].label}】\n`;
-                monthsMap[key].items.forEach(item => {
-                    const d = new Date(item.date);
-                    const dateStr = `${d.getMonth() + 1}/${d.getDate()}`;
-                    text += `${dateStr} ${item.location} (${item.formation})\n`;
-                });
-                text += `\n`;
-            });
-
-            copyOutput.textContent = text.trim();
-        }
-
-        // --- Actions ---
-        window.addSchedule = async (e) => {
-            if (e) e.preventDefault();
-            if (!user) return;
-
-            const date = dateInput.value;
-            const location = locationInput.value;
-            const formation = formationInput.value;
-
-            if (!date || !location || !formation) return;
-
-            try {
-                const schedulesRef = collection(db, 'artifacts', appId, 'public', 'data', 'schedules');
-                await addDoc(schedulesRef, {
-                    date,
-                    location,
-                    formation,
-                    createdAt: serverTimestamp(),
-                    userId: user.uid
-                });
-                dateInput.value = '';
-                locationInput.value = '';
-                formationInput.value = '';
-            } catch (err) {
-                console.error("Add failed:", err);
-            }
-        };
-
-        window.deleteSchedule = async (id) => {
-            if (!user) return;
-            try {
-                const docRef = doc(db, 'artifacts', appId, 'public', 'data', 'schedules', id);
-                await deleteDoc(docRef);
-            } catch (err) {
-                console.error("Delete failed:", err);
-            }
-        };
-
-        window.copyToClipboard = () => {
-            const text = copyOutput.textContent;
-            const textArea = document.createElement("textarea");
-            textArea.value = text;
-            document.body.appendChild(textArea);
-            textArea.select();
-            try {
-                document.execCommand('copy');
-                copyBtn.innerHTML = `<i data-lucide="check" class="w-4 h-4"></i> コピー完了`;
-                copyBtn.classList.remove('bg-indigo-600');
-                copyBtn.classList.add('bg-green-500');
-                lucide.createIcons();
-                setTimeout(() => {
-                    copyBtn.innerHTML = `<i data-lucide="copy" class="w-4 h-4"></i> コピーする`;
-                    copyBtn.classList.remove('bg-green-500');
-                    copyBtn.classList.add('bg-indigo-600');
-                    lucide.createIcons();
-                }, 2000);
-            } catch (err) {
-                console.error('Copy error', err);
-            }
-            document.body.removeChild(textArea);
-        };
-
-        window.setQuickValue = (id, val) => {
-            document.getElementById(id).value = val;
-        };
-
-        // Initialize
-        window.onload = () => {
-            lucide.createIcons();
-            initAuth();
-        };
-
-        // Attach global handlers
-        scheduleForm.addEventListener('submit', window.addSchedule);
-    </script>
     <style>
         body { font-family: 'Inter', sans-serif; }
         ::-webkit-scrollbar { width: 6px; }
@@ -221,11 +15,11 @@
 </head>
 <body class="bg-slate-50 text-slate-900 min-h-screen">
 
-    <!-- Loading Screen -->
+    <!-- 読み込み中画面 -->
     <div id="loading-screen" class="fixed inset-0 bg-white z-50 flex items-center justify-center">
         <div class="text-slate-400 animate-pulse flex flex-col items-center gap-2">
             <i data-lucide="music" class="w-8 h-8 text-indigo-600"></i>
-            <span>読み込み中...</span>
+            <span id="loading-text">読み込み中...</span>
         </div>
     </div>
 
@@ -287,7 +81,7 @@
                         <span class="text-xs font-normal text-slate-400">日付順に自動ソート</span>
                     </h2>
                     <div id="schedule-list" class="space-y-2">
-                        <!-- Items injected here -->
+                        <!-- ここにデータが表示されます -->
                     </div>
                 </section>
             </div>
@@ -307,7 +101,7 @@
                     </div>
                     
                     <div id="copy-output" class="bg-slate-800/50 p-6 rounded-xl border border-slate-700 flex-grow font-mono text-white whitespace-pre-wrap leading-relaxed overflow-y-auto max-h-[600px]">
-                        <!-- Text output injected here -->
+                        <!-- テキスト出力がここに表示されます -->
                     </div>
 
                     <div class="mt-6 p-4 bg-slate-800/30 rounded-xl border border-slate-700/50">
@@ -322,9 +116,181 @@
         </div>
 
         <footer class="text-center text-slate-400 text-xs pt-8 border-t border-slate-200">
-            Cloud Sync Enabled | User ID: <span id="user-id-display" class="font-mono">...</span>
+            Firebase Cloud Sync | User ID: <span id="user-id-display" class="font-mono">...</span>
         </footer>
     </div>
 
+    <!-- Firebase SDK -->
+    <script type="module">
+        import { initializeApp } from "https://www.gstatic.com/firebasejs/12.7.0/firebase-app.js";
+        import { getAuth, signInAnonymously, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/12.7.0/firebase-auth.js";
+        import { getFirestore, collection, doc, addDoc, deleteDoc, onSnapshot, query, serverTimestamp } from "https://www.gstatic.com/firebasejs/12.7.0/firebase-firestore.js";
+
+        // あなたの設定情報をここに埋め込みました
+        const firebaseConfig = {
+            apiKey: "AIzaSyD0o_Go8bYqI0_t0w7s2qoX2suv66iyyGk",
+            authDomain: "gschedule-e04bf.firebaseapp.com",
+            projectId: "gschedule-e04bf",
+            storageBucket: "gschedule-e04bf.firebasestorage.app",
+            messagingSenderId: "824555206138",
+            appId: "1:824555206138:web:01085da7c12e093a966043"
+        };
+
+        const app = initializeApp(firebaseConfig);
+        const auth = getAuth(app);
+        const db = getFirestore(app);
+        const appId = 'band-schedule-manager';
+
+        let user = null;
+        let schedules = [];
+
+        // Auth
+        async function initAuth() {
+            try {
+                await signInAnonymously(auth);
+            } catch (error) {
+                console.error("Auth error:", error);
+                document.getElementById('loading-text').innerHTML = `
+                    <div class="text-red-500 text-center max-w-sm px-4">
+                        認証エラーが発生しました。<br>
+                        Firebase Consoleで「Authentication」→「ログイン方法」→「匿名」が有効になっているか確認してください。
+                    </div>`;
+            }
+        }
+
+        onAuthStateChanged(auth, (u) => {
+            user = u;
+            if (user) {
+                startListening();
+                document.getElementById('user-id-display').textContent = user.uid;
+            }
+        });
+
+        // Firestore Listener
+        function startListening() {
+            // シンプルな構成のため、ルートに近いコレクションを使用
+            const schedulesRef = collection(db, 'schedules');
+            const q = query(schedulesRef);
+
+            onSnapshot(q, (snapshot) => {
+                schedules = snapshot.docs.map(doc => ({
+                    id: doc.id,
+                    ...doc.data()
+                }));
+                schedules.sort((a, b) => a.date.localeCompare(b.date));
+                renderUI();
+                document.getElementById('loading-screen').classList.add('hidden');
+            }, (error) => {
+                console.error("Firestore error:", error);
+                // エラー時のヒントを表示
+                let msg = "データの読み込みに失敗しました。";
+                if (error.code === 'permission-denied') {
+                    msg += "<br>Firestoreのルール設定で書込み/読取りが許可されていません。<br>「Firestore Database」→「ルール」を確認してください。";
+                }
+                document.getElementById('loading-text').innerHTML = `<div class="text-red-500 text-center px-4">${msg}</div>`;
+            });
+        }
+
+        function renderUI() {
+            const listEl = document.getElementById('schedule-list');
+            if (schedules.length === 0) {
+                listEl.innerHTML = `<div class="text-center p-12 bg-white rounded-2xl border-2 border-dashed border-slate-100 text-slate-300">データがありません</div>`;
+            } else {
+                listEl.innerHTML = schedules.map(item => `
+                    <div class="bg-white p-4 rounded-xl shadow-sm border border-slate-100 flex items-center justify-between hover:border-indigo-200 transition-all">
+                        <div class="flex flex-col">
+                            <span class="text-xs font-bold text-indigo-500">${item.date.replace(/-/g, '.')}</span>
+                            <span class="font-bold text-slate-800 leading-tight">${item.location}</span>
+                            <span class="text-xs text-slate-500 mt-0.5">${item.formation}</span>
+                        </div>
+                        <button onclick="deleteSchedule('${item.id}')" class="text-slate-300 hover:text-red-500 p-2 rounded-lg hover:bg-red-50 transition-all">
+                            <i data-lucide="trash-2" class="w-5 h-5"></i>
+                        </button>
+                    </div>
+                `).join('');
+            }
+
+            const outputEl = document.getElementById('copy-output');
+            if (schedules.length === 0) {
+                outputEl.textContent = "スケジュールがありません。";
+            } else {
+                const monthsMap = {};
+                schedules.forEach(item => {
+                    const d = new Date(item.date);
+                    const monthKey = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+                    const monthLabel = `${d.getMonth() + 1}月`;
+                    if (!monthsMap[monthKey]) monthsMap[monthKey] = { label: monthLabel, items: [] };
+                    monthsMap[monthKey].items.push(item);
+                });
+
+                let text = "";
+                Object.keys(monthsMap).sort().forEach(key => {
+                    text += `【${monthsMap[key].label}】\n`;
+                    monthsMap[key].items.forEach(item => {
+                        const d = new Date(item.date);
+                        const dateStr = `${d.getMonth() + 1}/${d.getDate()}`;
+                        text += `${dateStr} ${item.location} (${item.formation})\n`;
+                    });
+                    text += `\n`;
+                });
+                outputEl.textContent = text.trim();
+            }
+            lucide.createIcons();
+        }
+
+        // Global Handlers
+        window.addSchedule = async (e) => {
+            if (e) e.preventDefault();
+            if (!user) return;
+            const date = document.getElementById('date-input').value;
+            const location = document.getElementById('location-input').value;
+            const formation = document.getElementById('formation-input').value;
+            if (!date || !location || !formation) return;
+
+            try {
+                const schedulesRef = collection(db, 'schedules');
+                await addDoc(schedulesRef, {
+                    date, location, formation,
+                    createdAt: serverTimestamp(),
+                    userId: user.uid
+                });
+                document.getElementById('location-input').value = '';
+                document.getElementById('formation-input').value = '';
+            } catch (err) { console.error(err); }
+        };
+
+        window.deleteSchedule = async (id) => {
+            if (!user) return;
+            try {
+                const docRef = doc(db, 'schedules', id);
+                await deleteDoc(docRef);
+            } catch (err) { console.error(err); }
+        };
+
+        window.copyToClipboard = () => {
+            const text = document.getElementById('copy-output').textContent;
+            navigator.clipboard.writeText(text).then(() => {
+                const btn = document.getElementById('copy-btn');
+                btn.innerHTML = `<i data-lucide="check" class="w-4 h-4"></i> コピー完了`;
+                btn.classList.replace('bg-indigo-600', 'bg-green-500');
+                lucide.createIcons();
+                setTimeout(() => {
+                    btn.innerHTML = `<i data-lucide="copy" class="w-4 h-4"></i> コピーする`;
+                    btn.classList.replace('bg-green-500', 'bg-indigo-600');
+                    lucide.createIcons();
+                }, 2000);
+            });
+        };
+
+        window.setQuickValue = (id, val) => {
+            document.getElementById(id).value = val;
+        };
+
+        window.onload = () => {
+            lucide.createIcons();
+            initAuth();
+            document.getElementById('schedule-form').addEventListener('submit', window.addSchedule);
+        };
+    </script>
 </body>
 </html>
