@@ -1,0 +1,330 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>ライブスケジュール管理</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script src="https://unpkg.com/lucide@latest"></script>
+    <!-- Firebase SDK -->
+    <script type="module">
+        import { initializeApp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
+        import { getAuth, signInAnonymously, signInWithCustomToken, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
+        import { getFirestore, collection, doc, addDoc, deleteDoc, onSnapshot, query, serverTimestamp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
+
+        // --- Configuration ---
+        const firebaseConfig = JSON.parse(__firebase_config);
+        const app = initializeApp(firebaseConfig);
+        const auth = getAuth(app);
+        const db = getFirestore(app);
+        const appId = typeof __app_id !== 'undefined' ? __app_id : 'band-schedule-manager';
+
+        // --- State ---
+        let user = null;
+        let schedules = [];
+
+        // --- Elements ---
+        const dateInput = document.getElementById('date-input');
+        const locationInput = document.getElementById('location-input');
+        const formationInput = document.getElementById('formation-input');
+        const scheduleList = document.getElementById('schedule-list');
+        const copyOutput = document.getElementById('copy-output');
+        const copyBtn = document.getElementById('copy-btn');
+        const scheduleForm = document.getElementById('schedule-form');
+        const loadingScreen = document.getElementById('loading-screen');
+
+        // --- Auth Implementation (Rule 3) ---
+        async function initAuth() {
+            try {
+                if (typeof __initial_auth_token !== 'undefined' && __initial_auth_token) {
+                    await signInWithCustomToken(auth, __initial_auth_token);
+                } else {
+                    await signInAnonymously(auth);
+                }
+            } catch (error) {
+                console.error("Auth error:", error);
+            }
+        }
+
+        onAuthStateChanged(auth, (u) => {
+            user = u;
+            if (user) {
+                startListening();
+                document.getElementById('user-id-display').textContent = user.uid;
+            }
+        });
+
+        // --- Firestore Listening (Rule 1 & 2) ---
+        function startListening() {
+            // Path: /artifacts/{appId}/public/data/schedules
+            const schedulesRef = collection(db, 'artifacts', appId, 'public', 'data', 'schedules');
+            const q = query(schedulesRef); // Simple query as per Rule 2
+
+            onSnapshot(q, (snapshot) => {
+                schedules = snapshot.docs.map(doc => ({
+                    id: doc.id,
+                    ...doc.data()
+                }));
+                // Sort in memory
+                schedules.sort((a, b) => a.date.localeCompare(b.date));
+                
+                renderUI();
+                loadingScreen.classList.add('hidden');
+            }, (error) => {
+                console.error("Firestore error:", error);
+            });
+        }
+
+        // --- UI Rendering ---
+        function renderUI() {
+            renderList();
+            renderOutput();
+        }
+
+        function renderList() {
+            if (schedules.length === 0) {
+                scheduleList.innerHTML = `
+                    <div class="text-center p-12 bg-white rounded-2xl border-2 border-dashed border-slate-100 text-slate-300">
+                        データがありません
+                    </div>
+                `;
+                return;
+            }
+
+            scheduleList.innerHTML = schedules.map(item => `
+                <div class="bg-white p-4 rounded-xl shadow-sm border border-slate-100 flex items-center justify-between hover:border-indigo-200 transition-all">
+                    <div class="flex flex-col">
+                        <span class="text-xs font-bold text-indigo-500">${item.date.replace(/-/g, '.')}</span>
+                        <span class="font-bold text-slate-800 leading-tight">${item.location}</span>
+                        <span class="text-xs text-slate-500 mt-0.5">${item.formation}</span>
+                    </div>
+                    <button onclick="deleteSchedule('${item.id}')" class="text-slate-300 hover:text-red-500 p-2 rounded-lg hover:bg-red-50 transition-all">
+                        <i data-lucide="trash-2" class="w-5 h-5"></i>
+                    </button>
+                </div>
+            `).join('');
+            lucide.createIcons();
+        }
+
+        function renderOutput() {
+            if (schedules.length === 0) {
+                copyOutput.textContent = "スケジュールがありません。";
+                return;
+            }
+
+            const monthsMap = {};
+            schedules.forEach(item => {
+                const d = new Date(item.date);
+                const monthKey = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+                const monthLabel = `${d.getMonth() + 1}月`;
+                if (!monthsMap[monthKey]) {
+                    monthsMap[monthKey] = { label: monthLabel, items: [] };
+                }
+                monthsMap[monthKey].items.push(item);
+            });
+
+            let text = "";
+            Object.keys(monthsMap).sort().forEach(key => {
+                text += `【${monthsMap[key].label}】\n`;
+                monthsMap[key].items.forEach(item => {
+                    const d = new Date(item.date);
+                    const dateStr = `${d.getMonth() + 1}/${d.getDate()}`;
+                    text += `${dateStr} ${item.location} (${item.formation})\n`;
+                });
+                text += `\n`;
+            });
+
+            copyOutput.textContent = text.trim();
+        }
+
+        // --- Actions ---
+        window.addSchedule = async (e) => {
+            if (e) e.preventDefault();
+            if (!user) return;
+
+            const date = dateInput.value;
+            const location = locationInput.value;
+            const formation = formationInput.value;
+
+            if (!date || !location || !formation) return;
+
+            try {
+                const schedulesRef = collection(db, 'artifacts', appId, 'public', 'data', 'schedules');
+                await addDoc(schedulesRef, {
+                    date,
+                    location,
+                    formation,
+                    createdAt: serverTimestamp(),
+                    userId: user.uid
+                });
+                dateInput.value = '';
+                locationInput.value = '';
+                formationInput.value = '';
+            } catch (err) {
+                console.error("Add failed:", err);
+            }
+        };
+
+        window.deleteSchedule = async (id) => {
+            if (!user) return;
+            try {
+                const docRef = doc(db, 'artifacts', appId, 'public', 'data', 'schedules', id);
+                await deleteDoc(docRef);
+            } catch (err) {
+                console.error("Delete failed:", err);
+            }
+        };
+
+        window.copyToClipboard = () => {
+            const text = copyOutput.textContent;
+            const textArea = document.createElement("textarea");
+            textArea.value = text;
+            document.body.appendChild(textArea);
+            textArea.select();
+            try {
+                document.execCommand('copy');
+                copyBtn.innerHTML = `<i data-lucide="check" class="w-4 h-4"></i> コピー完了`;
+                copyBtn.classList.remove('bg-indigo-600');
+                copyBtn.classList.add('bg-green-500');
+                lucide.createIcons();
+                setTimeout(() => {
+                    copyBtn.innerHTML = `<i data-lucide="copy" class="w-4 h-4"></i> コピーする`;
+                    copyBtn.classList.remove('bg-green-500');
+                    copyBtn.classList.add('bg-indigo-600');
+                    lucide.createIcons();
+                }, 2000);
+            } catch (err) {
+                console.error('Copy error', err);
+            }
+            document.body.removeChild(textArea);
+        };
+
+        window.setQuickValue = (id, val) => {
+            document.getElementById(id).value = val;
+        };
+
+        // Initialize
+        window.onload = () => {
+            lucide.createIcons();
+            initAuth();
+        };
+
+        // Attach global handlers
+        scheduleForm.addEventListener('submit', window.addSchedule);
+    </script>
+    <style>
+        body { font-family: 'Inter', sans-serif; }
+        ::-webkit-scrollbar { width: 6px; }
+        ::-webkit-scrollbar-thumb { background: #e2e8f0; border-radius: 10px; }
+        .no-scrollbar::-webkit-scrollbar { display: none; }
+    </style>
+</head>
+<body class="bg-slate-50 text-slate-900 min-h-screen">
+
+    <!-- Loading Screen -->
+    <div id="loading-screen" class="fixed inset-0 bg-white z-50 flex items-center justify-center">
+        <div class="text-slate-400 animate-pulse flex flex-col items-center gap-2">
+            <i data-lucide="music" class="w-8 h-8 text-indigo-600"></i>
+            <span>読み込み中...</span>
+        </div>
+    </div>
+
+    <div class="max-w-5xl mx-auto p-4 md:p-8 space-y-8">
+        
+        <!-- Header -->
+        <header class="flex items-center gap-3 border-b border-slate-200 pb-4">
+            <div class="bg-indigo-600 p-2 rounded-lg text-white">
+                <i data-lucide="music" class="w-6 h-6"></i>
+            </div>
+            <h1 class="text-2xl font-bold tracking-tight">ライブスケジュール管理</h1>
+        </header>
+
+        <div class="grid lg:grid-cols-2 gap-8">
+            
+            <!-- Left: Inputs -->
+            <div class="space-y-6">
+                <section class="bg-white p-6 rounded-2xl shadow-sm border border-slate-100">
+                    <h2 class="text-lg font-semibold mb-4 flex items-center gap-2 text-indigo-600">
+                        <i data-lucide="zap" class="w-5 h-5"></i>
+                        スケジュール追加
+                    </h2>
+                    <form id="schedule-form" class="space-y-6">
+                        <div>
+                            <label class="block text-xs font-bold text-slate-400 uppercase tracking-wider mb-1">日付</label>
+                            <input type="date" id="date-input" required class="w-full p-2.5 border border-slate-200 rounded-lg focus:ring-2 focus:ring-indigo-500 outline-none transition-all">
+                        </div>
+
+                        <div>
+                            <label class="block text-xs font-bold text-slate-400 uppercase tracking-wider mb-1">場所</label>
+                            <input type="text" id="location-input" required class="w-full p-2.5 border border-slate-200 rounded-lg focus:ring-2 focus:ring-indigo-500 outline-none mb-2">
+                            <div class="flex flex-wrap gap-2">
+                                <button type="button" onclick="setQuickValue('location-input', '池袋Adm')" class="text-xs bg-slate-100 hover:bg-slate-200 text-slate-600 py-1 px-3 rounded-full transition-colors">池袋Adm</button>
+                                <button type="button" onclick="setQuickValue('location-input', '吉祥寺PLANET K')" class="text-xs bg-slate-100 hover:bg-slate-200 text-slate-600 py-1 px-3 rounded-full transition-colors">吉祥寺PLANET K</button>
+                                <button type="button" onclick="setQuickValue('location-input', '都内某所')" class="text-xs bg-slate-100 hover:bg-slate-200 text-slate-600 py-1 px-3 rounded-full transition-colors">都内某所</button>
+                                <button type="button" onclick="setQuickValue('location-input', '詳細非公開')" class="text-xs bg-slate-100 hover:bg-slate-200 text-slate-600 py-1 px-3 rounded-full transition-colors">詳細非公開</button>
+                            </div>
+                        </div>
+
+                        <div>
+                            <label class="block text-xs font-bold text-slate-400 uppercase tracking-wider mb-1">編成</label>
+                            <input type="text" id="formation-input" required class="w-full p-2.5 border border-slate-200 rounded-lg focus:ring-2 focus:ring-indigo-500 outline-none mb-2">
+                            <div class="flex flex-wrap gap-2">
+                                <button type="button" onclick="setQuickValue('formation-input', 'ソロ')" class="text-xs bg-slate-100 hover:bg-slate-200 text-slate-600 py-1 px-3 rounded-full transition-colors">ソロ</button>
+                                <button type="button" onclick="setQuickValue('formation-input', '５人/Support Key.くりあげ')" class="text-xs bg-slate-100 hover:bg-slate-200 text-slate-600 py-1 px-3 rounded-full transition-colors">５人/Support Key.くりあげ</button>
+                                <button type="button" onclick="setQuickValue('formation-input', '５人/フルメンバー')" class="text-xs bg-slate-100 hover:bg-slate-200 text-slate-600 py-1 px-3 rounded-full transition-colors">５人/フルメンバー</button>
+                            </div>
+                        </div>
+
+                        <button type="submit" class="w-full bg-indigo-600 hover:bg-indigo-700 text-white font-bold py-3 rounded-xl shadow-lg shadow-indigo-100 transition-all active:scale-95">
+                            スケジュールを保存
+                        </button>
+                    </form>
+                </section>
+
+                <section class="space-y-3">
+                    <h2 class="text-lg font-semibold text-slate-700 px-1 flex justify-between items-center">
+                        <span>登録済み一覧</span>
+                        <span class="text-xs font-normal text-slate-400">日付順に自動ソート</span>
+                    </h2>
+                    <div id="schedule-list" class="space-y-2">
+                        <!-- Items injected here -->
+                    </div>
+                </section>
+            </div>
+
+            <!-- Right: Output -->
+            <div class="space-y-6">
+                <section class="bg-slate-900 p-6 rounded-2xl shadow-xl h-full flex flex-col min-h-[500px]">
+                    <div class="flex items-center justify-between mb-6">
+                        <h2 class="text-lg font-semibold text-white flex items-center gap-2">
+                            <i data-lucide="copy" class="w-5 h-5 text-indigo-400"></i>
+                            コピー用テキスト
+                        </h2>
+                        <button id="copy-btn" onclick="copyToClipboard()" class="flex items-center gap-2 px-4 py-2 bg-indigo-600 text-white rounded-xl text-sm font-bold hover:bg-indigo-500 transition-all">
+                            <i data-lucide="copy" class="w-4 h-4"></i>
+                            コピーする
+                        </button>
+                    </div>
+                    
+                    <div id="copy-output" class="bg-slate-800/50 p-6 rounded-xl border border-slate-700 flex-grow font-mono text-white whitespace-pre-wrap leading-relaxed overflow-y-auto max-h-[600px]">
+                        <!-- Text output injected here -->
+                    </div>
+
+                    <div class="mt-6 p-4 bg-slate-800/30 rounded-xl border border-slate-700/50">
+                        <h3 class="text-indigo-400 text-xs font-bold mb-2 tracking-widest uppercase">告知プレビュー形式</h3>
+                        <p class="text-slate-400 text-xs leading-relaxed">
+                            月ごとに見出しが自動挿入されます。SNSや公式サイトへの掲載にそのままお使いください。
+                        </p>
+                    </div>
+                </section>
+            </div>
+
+        </div>
+
+        <footer class="text-center text-slate-400 text-xs pt-8 border-t border-slate-200">
+            Cloud Sync Enabled | User ID: <span id="user-id-display" class="font-mono">...</span>
+        </footer>
+    </div>
+
+</body>
+</html>
